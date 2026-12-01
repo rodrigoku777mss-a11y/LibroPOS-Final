@@ -1,6 +1,5 @@
 package com.libropos.controlador;
 
-import com.libropos.dao.LibroDAO;
 import com.libropos.modelo.DetalleVenta;
 import com.libropos.modelo.Libro;
 import com.libropos.modelo.Venta;
@@ -13,55 +12,25 @@ import java.util.List;
 public class VentaControlador {
 
     private final VentaServicio ventaServicio;
-    private final LibroDAO libroDAO;
     private final List<DetalleVenta> carrito;
 
     public VentaControlador() {
         this.ventaServicio = new VentaServicio();
-        this.libroDAO = new LibroDAO();
         this.carrito = new ArrayList<>();
     }
 
     public void agregarAlCarrito(String isbn, int cantidad) throws SQLException {
-        if (isbn == null || isbn.trim().isEmpty()) {
-            throw new IllegalArgumentException("Debe indicar el ISBN del libro.");
-        }
-        if (cantidad <= 0) {
-            throw new IllegalArgumentException("La cantidad debe ser mayor a 0.");
+        Libro libro = ventaServicio.validarDisponibilidadYStock(isbn, cantidad);
+
+        DetalleVenta existente = buscarEnCarrito(libro.getIsbn());
+        if (existente != null) {
+            int nuevaCantidad = existente.getCantidad() + cantidad;
+            ventaServicio.validarDisponibilidadYStock(libro.getIsbn(), nuevaCantidad);
+            existente.setCantidad(nuevaCantidad);
+            return;
         }
 
-        Libro libro = libroDAO.buscarPorIsbn(isbn.trim());
-        if (libro == null || !libro.isActivo()) {
-            throw new IllegalArgumentException("El libro con ISBN " + isbn.trim() + " no está disponible.");
-        }
-
-        for (DetalleVenta item : carrito) {
-            if (item.getIsbn().equalsIgnoreCase(libro.getIsbn())) {
-                int nuevaCantidad = item.getCantidad() + cantidad;
-                if (nuevaCantidad > libro.getExistencia()) {
-                    throw new IllegalArgumentException(
-                        "Stock insuficiente para '" + libro.getTitulo() + "'. Disponible: "
-                        + libro.getExistencia() + ", en carrito + nuevo: " + nuevaCantidad
-                    );
-                }
-                item.setCantidad(nuevaCantidad);
-                return;
-            }
-        }
-
-        if (cantidad > libro.getExistencia()) {
-            throw new IllegalArgumentException(
-                "Stock insuficiente para '" + libro.getTitulo() + "'. Disponible: "
-                + libro.getExistencia() + ", solicitado: " + cantidad
-            );
-        }
-
-        DetalleVenta nuevoDetalle = new DetalleVenta();
-        nuevoDetalle.setIsbn(libro.getIsbn());
-        nuevoDetalle.setTituloLibro(libro.getTitulo());
-        nuevoDetalle.setCantidad(cantidad);
-        nuevoDetalle.setPrecioUnitario(libro.getPrecio());
-        carrito.add(nuevoDetalle);
+        carrito.add(crearDetalleDesdeLibro(libro, cantidad));
     }
 
     public void quitarDelCarrito(String isbn) {
@@ -80,29 +49,44 @@ public class VentaControlador {
     }
 
     public Venta calcularResumen(double descuento, Integer idCliente, int idUsuario, String metodoPago) {
-        Venta borrador = new Venta();
-        borrador.setIdUsuario(idUsuario);
-        borrador.setIdCliente(idCliente);
-        borrador.setFecha(new Date());
-        borrador.setMetodoPago(metodoPago);
-        borrador.setEstado("BORRADOR");
-
+        Venta borrador = construirVenta(idUsuario, idCliente, metodoPago, "BORRADOR");
         ventaServicio.calcularTotales(borrador, carrito, descuento);
         return borrador;
     }
 
     public int confirmarVenta(int idUsuario, Integer idCliente, String metodoPago, double descuento) throws SQLException {
+        Venta venta = construirVenta(idUsuario, idCliente, metodoPago, "COMPLETADA");
+        int idVenta = ventaServicio.procesarVenta(venta, carrito, descuento);
+        limpiarCarrito();
+        return idVenta;
+    }
+
+    private DetalleVenta buscarEnCarrito(String isbn) {
+        for (DetalleVenta item : carrito) {
+            if (item.getIsbn().equalsIgnoreCase(isbn)) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    private DetalleVenta crearDetalleDesdeLibro(Libro libro, int cantidad) {
+        DetalleVenta nuevoDetalle = new DetalleVenta();
+        nuevoDetalle.setIsbn(libro.getIsbn());
+        nuevoDetalle.setTituloLibro(libro.getTitulo());
+        nuevoDetalle.setCantidad(cantidad);
+        nuevoDetalle.setPrecioUnitario(libro.getPrecio());
+        return nuevoDetalle;
+    }
+
+    private Venta construirVenta(int idUsuario, Integer idCliente, String metodoPago, String estado) {
         Venta venta = new Venta();
         venta.setIdUsuario(idUsuario);
         venta.setIdCliente(idCliente);
         venta.setFecha(new Date());
         venta.setMetodoPago(metodoPago);
-        venta.setEstado("COMPLETADA");
-
-        int idVenta = ventaServicio.procesarVenta(venta, carrito, descuento);
-        limpiarCarrito();
-        return idVenta;
+        venta.setEstado(estado);
+        return venta;
     }
 }
-
 

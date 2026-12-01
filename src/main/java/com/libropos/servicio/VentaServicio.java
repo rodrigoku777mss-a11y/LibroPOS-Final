@@ -16,6 +16,7 @@ import java.util.List;
 public class VentaServicio {
 
     private static final double TASA_IVA = 0.16;
+    private static final String ESTADO_POR_DEFECTO = "COMPLETADA";
 
     private final LibroDAO libroDAO;
     private final UsuarioDAO usuarioDAO;
@@ -30,27 +31,9 @@ public class VentaServicio {
     }
 
     public void calcularTotales(Venta venta, List<DetalleVenta> detalles, double descuento) {
-        if (venta == null) {
-            throw new IllegalArgumentException("La venta no puede ser nula.");
-        }
-        if (detalles == null || detalles.isEmpty()) {
-            throw new IllegalArgumentException("La venta debe incluir al menos un libro.");
-        }
-        if (descuento < 0) {
-            throw new IllegalArgumentException("El descuento no puede ser negativo.");
-        }
+        validarEntradasCalculo(venta, detalles, descuento);
 
-        double subtotal = 0.0;
-        for (DetalleVenta item : detalles) {
-            if (item.getCantidad() <= 0) {
-                throw new IllegalArgumentException("La cantidad de cada libro debe ser mayor a 0.");
-            }
-            if (item.getPrecioUnitario() < 0) {
-                throw new IllegalArgumentException("El precio unitario no puede ser negativo.");
-            }
-            subtotal += item.getCantidad() * item.getPrecioUnitario();
-        }
-
+        double subtotal = calcularSubtotal(detalles);
         double descuentoAplicado = Math.min(descuento, subtotal);
         double baseImponible = subtotal - descuentoAplicado;
         double iva = baseImponible * TASA_IVA;
@@ -63,64 +46,123 @@ public class VentaServicio {
     }
 
     public int procesarVenta(Venta venta, List<DetalleVenta> detalles, double descuento) throws SQLException {
-        if (venta == null) {
-            throw new IllegalArgumentException("La venta no puede ser nula.");
-        }
-        if (venta.getIdUsuario() <= 0) {
-            throw new IllegalArgumentException("Debe indicarse un usuario válido para registrar la venta.");
-        }
-        if (venta.getMetodoPago() == null || venta.getMetodoPago().trim().isEmpty()) {
-            throw new IllegalArgumentException("Debe indicarse el método de pago.");
-        }
-
-        Usuario usuario = usuarioDAO.buscarPorId(venta.getIdUsuario());
-        if (usuario == null || !usuario.isActivo()) {
-            throw new IllegalArgumentException("El usuario que registra la venta no existe o está inactivo.");
-        }
-
-        if (venta.getIdCliente() != null && venta.getIdCliente() > 0) {
-            Cliente cliente = clienteDAO.buscarPorId(venta.getIdCliente());
-            if (cliente == null) {
-                throw new IllegalArgumentException("El cliente especificado (ID " + venta.getIdCliente() + ") no existe.");
-            }
-        }
+        validarCabeceraVenta(venta);
+        validarUsuarioActivo(venta.getIdUsuario());
+        validarClienteSiExiste(venta.getIdCliente());
 
         calcularTotales(venta, detalles, descuento);
-
-        for (DetalleVenta item : detalles) {
-            Libro libro = libroDAO.buscarPorIsbn(item.getIsbn());
-            if (libro == null || !libro.isActivo()) {
-                throw new IllegalArgumentException("El libro con ISBN " + item.getIsbn() + " no está disponible.");
-            }
-            if (libro.getExistencia() < item.getCantidad()) {
-                throw new IllegalArgumentException(
-                    "Stock insuficiente para '" + libro.getTitulo() + "'. Disponible: "
-                    + libro.getExistencia() + ", solicitado: " + item.getCantidad()
-                );
-            }
-            if (item.getTituloLibro() == null || item.getTituloLibro().trim().isEmpty()) {
-                item.setTituloLibro(libro.getTitulo());
-            }
-            if (item.getPrecioUnitario() <= 0) {
-                item.setPrecioUnitario(libro.getPrecio());
-            }
-        }
-
-        if (venta.getEstado() == null || venta.getEstado().trim().isEmpty()) {
-            venta.setEstado("COMPLETADA");
-        }
-        if (venta.getFecha() == null) {
-            venta.setFecha(new Date());
-        }
-        venta.setMetodoPago(venta.getMetodoPago().trim().toUpperCase());
+        validarYCompletarDetalles(detalles);
+        prepararVentaParaRegistro(venta);
 
         int idGenerado = ventaDAO.registrarVenta(venta, detalles);
         venta.setId(idGenerado);
         return idGenerado;
     }
 
+    public Libro validarDisponibilidadYStock(String isbn, int cantidadSolicitada) throws SQLException {
+        if (esTextoVacio(isbn)) {
+            throw new IllegalArgumentException("Debe indicar el ISBN del libro.");
+        }
+        if (cantidadSolicitada <= 0) {
+            throw new IllegalArgumentException("La cantidad debe ser mayor a 0.");
+        }
+
+        Libro libro = libroDAO.buscarPorIsbn(isbn.trim());
+        if (libro == null || !libro.isActivo()) {
+            throw new IllegalArgumentException("El libro con ISBN " + isbn.trim() + " no está disponible.");
+        }
+        if (libro.getExistencia() < cantidadSolicitada) {
+            throw new IllegalArgumentException(
+                "Stock insuficiente para '" + libro.getTitulo() + "'. Disponible: "
+                + libro.getExistencia() + ", solicitado: " + cantidadSolicitada
+            );
+        }
+        return libro;
+    }
+
+    private void validarEntradasCalculo(Venta venta, List<DetalleVenta> detalles, double descuento) {
+        if (venta == null) {
+            throw new IllegalArgumentException("La venta no puede ser nula.");
+        }
+        if (detalles == null || detalles.isEmpty()) {
+            throw new IllegalArgumentException("La venta debe incluir al menos un libro.");
+        }
+        if (descuento < 0) {
+            throw new IllegalArgumentException("El descuento no puede ser negativo.");
+        }
+    }
+
+    private double calcularSubtotal(List<DetalleVenta> detalles) {
+        double subtotal = 0.0;
+        for (DetalleVenta item : detalles) {
+            if (item.getCantidad() <= 0) {
+                throw new IllegalArgumentException("La cantidad de cada libro debe ser mayor a 0.");
+            }
+            if (item.getPrecioUnitario() < 0) {
+                throw new IllegalArgumentException("El precio unitario no puede ser negativo.");
+            }
+            subtotal += item.getCantidad() * item.getPrecioUnitario();
+        }
+        return subtotal;
+    }
+
+    private void validarCabeceraVenta(Venta venta) {
+        if (venta == null) {
+            throw new IllegalArgumentException("La venta no puede ser nula.");
+        }
+        if (venta.getIdUsuario() <= 0) {
+            throw new IllegalArgumentException("Debe indicarse un usuario válido para registrar la venta.");
+        }
+        if (esTextoVacio(venta.getMetodoPago())) {
+            throw new IllegalArgumentException("Debe indicarse el método de pago.");
+        }
+    }
+
+    private void validarUsuarioActivo(int idUsuario) throws SQLException {
+        Usuario usuario = usuarioDAO.buscarPorId(idUsuario);
+        if (usuario == null || !usuario.isActivo()) {
+            throw new IllegalArgumentException("El usuario que registra la venta no existe o está inactivo.");
+        }
+    }
+
+    private void validarClienteSiExiste(Integer idCliente) throws SQLException {
+        if (idCliente != null && idCliente > 0) {
+            Cliente cliente = clienteDAO.buscarPorId(idCliente);
+            if (cliente == null) {
+                throw new IllegalArgumentException("El cliente especificado (ID " + idCliente + ") no existe.");
+            }
+        }
+    }
+
+    private void validarYCompletarDetalles(List<DetalleVenta> detalles) throws SQLException {
+        for (DetalleVenta item : detalles) {
+            Libro libro = validarDisponibilidadYStock(item.getIsbn(), item.getCantidad());
+            if (esTextoVacio(item.getTituloLibro())) {
+                item.setTituloLibro(libro.getTitulo());
+            }
+            if (item.getPrecioUnitario() <= 0) {
+                item.setPrecioUnitario(libro.getPrecio());
+            }
+        }
+    }
+
+    private void prepararVentaParaRegistro(Venta venta) {
+        if (esTextoVacio(venta.getEstado())) {
+            venta.setEstado(ESTADO_POR_DEFECTO);
+        }
+        if (venta.getFecha() == null) {
+            venta.setFecha(new Date());
+        }
+        venta.setMetodoPago(venta.getMetodoPago().trim().toUpperCase());
+    }
+
+    private boolean esTextoVacio(String valor) {
+        return valor == null || valor.trim().isEmpty();
+    }
+
     private double redondear(double valor) {
         return Math.round(valor * 100.0) / 100.0;
     }
 }
+
 
