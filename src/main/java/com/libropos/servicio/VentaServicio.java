@@ -164,5 +164,3 @@ public class VentaServicio {
         return Math.round(valor * 100.0) / 100.0;
     }
 }
-
-
